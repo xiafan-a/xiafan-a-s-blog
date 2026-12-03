@@ -52,7 +52,7 @@ public interface KnowledgeFileRepository extends BaseMapper<KnowledgeFile> {
     @Update("""
             UPDATE knowledge_files
             SET status = #{status,jdbcType=VARCHAR},
-                error_message = COALESCE(#{errorMessage,jdbcType=VARCHAR}, error_message),
+                error_message = #{errorMessage,jdbcType=VARCHAR},
                 updated_at = now()
             WHERE id = #{id}
             """)

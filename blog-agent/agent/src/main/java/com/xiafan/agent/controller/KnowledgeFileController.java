@@ -92,6 +92,59 @@ public class KnowledgeFileController {
                 .orElseThrow(() -> new BusinessException(404, "文件不存在"));
     }
 
+    /**
+     * Re-runs the indexing pipeline (text extraction → token chunking → embedding → chunks) for an
+     * already uploaded file. Useful for files uploaded before token chunking was enabled or whose
+     * previous embedding attempt failed.
+     */
+    @PostMapping("/knowledge-files/{fileId}/reindex")
+    public KnowledgeFile reindexKnowledgeFile(@PathVariable int fileId) {
+        KnowledgeFile file = fileService.getKnowledgeFileById(fileId)
+                .orElseThrow(() -> new BusinessException(404, "文件不存在"));
+        String objectName = objectNameOf(file);
+        if (objectName == null) {
+            throw new BusinessException(400, "文件缺少 MinIO 存储路径，无法重建索引");
+        }
+        submitReindex(file, objectName);
+        return fileService.getKnowledgeFileById(fileId).orElse(file);
+    }
+
+    /** Re-indexes every file of a knowledge base (e.g. after upgrading the chunking/embedding pipeline). */
+    @PostMapping("/knowledge-bases/{kbId}/reindex")
+    public ApiResponse<Map<String, Object>> reindexKnowledgeBase(@PathVariable int kbId) {
+        List<KnowledgeFile> files = fileService.getFilesByKnowledgeBase(kbId, 0, 1000);
+        int submitted = 0;
+        int skipped = 0;
+        for (KnowledgeFile file : files) {
+            String objectName = objectNameOf(file);
+            if (objectName == null) {
+                skipped++;
+                continue;
+            }
+            submitReindex(file, objectName);
+            submitted++;
+        }
+        return ApiResponse.ok(Map.of("submitted", submitted, "skipped", skipped));
+    }
+
+    private void submitReindex(KnowledgeFile file, String objectName) {
+        int fileId = file.getId();
+        int knowledgeBaseId = file.getKnowledgeBaseId();
+        PROCESS_POOL.submit(() -> {
+            try {
+                fileService.processFile(fileId, objectName, knowledgeBaseId);
+            } catch (Exception e) {
+                log.error("background reindex failed for file {}", fileId, e);
+            }
+        });
+    }
+
+    private static String objectNameOf(KnowledgeFile file) {
+        Object path = file.getFileMetadata() == null ? null : file.getFileMetadata().get("path");
+        String objectName = path == null ? null : String.valueOf(path);
+        return (objectName == null || objectName.isBlank() || "null".equals(objectName)) ? null : objectName;
+    }
+
     @GetMapping("/knowledge-bases/{kbId}/files")
     public ApiResponse<List<KnowledgeFile>> getFilesByKnowledgeBase(@PathVariable int kbId,
                                                                     @RequestParam(defaultValue = "0") int skip,

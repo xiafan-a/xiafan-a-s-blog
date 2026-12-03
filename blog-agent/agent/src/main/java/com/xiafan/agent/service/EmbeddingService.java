@@ -21,7 +21,14 @@ public class EmbeddingService {
     }
 
     public List<List<Double>> encode(List<String> texts) {
-        JsonNode resp = openAi.embeddings(texts, props.getEmbedding().getModel(), props.getEmbedding().getDimension());
+        if (texts == null || texts.isEmpty()) {
+            return new ArrayList<>();
+        }
+        String model = props.getEmbedding().getModel();
+        if (model == null || model.isBlank()) {
+            throw new IllegalStateException("未配置嵌入模型（app.embedding.model / APP_EMBEDDING_MODEL），无法向量化");
+        }
+        JsonNode resp = openAi.embeddings(texts, model, props.getEmbedding().getDimension());
         List<List<Double>> result = new ArrayList<>();
         for (JsonNode item : resp.path("data")) {
             List<Double> vec = new ArrayList<>();
@@ -29,6 +36,9 @@ public class EmbeddingService {
                 vec.add(v.asDouble());
             }
             result.add(vec);
+        }
+        if (result.isEmpty()) {
+            throw new IllegalStateException("Embedding API 未返回向量: " + resp);
         }
         return result;
     }

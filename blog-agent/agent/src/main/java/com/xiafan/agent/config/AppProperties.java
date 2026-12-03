@@ -12,6 +12,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public class AppProperties {
 
     private String uploadDir = "./uploads";
+    /** 旧版按字符切块配置（保留兼容）；知识库文件现在按 app.rag.chunk-tokens 的 token 数切块 */
     private int chunkSize = 5000;
     private int chunkOverlap = 600;
 
@@ -31,6 +32,10 @@ public class AppProperties {
         private int topK = 20;
         private double threshold = 0.7;
         private int maxContextLength = 20000;
+        /** 文件分块大小（token 数），分块后再向量化入库 */
+        private int chunkTokens = 500;
+        /** 相邻分块之间重叠的 token 数，避免语义在边界处被切断 */
+        private int chunkOverlapTokens = 50;
         private boolean enableQueryOptimization = true;
         private boolean enableSemanticRerank = true;
         private boolean enableContextCompression = true;

@@ -282,7 +282,8 @@
 								<span class="m-upload-file-name">{{ file.file_name }}</span>
 								<span class="m-upload-file-size">{{ (file.file_size / 1024).toFixed(2) }} KB</span>
 								<span class="m-upload-file-type">{{ file.file_type || '未知' }}</span>
-								<span class="m-upload-file-status" :class="`m-upload-file-status-${file.status}`">
+								<span class="m-upload-file-status" :class="`m-upload-file-status-${file.status}`"
+									:title="file.error_message || ''">
 									{{ getStatusText(file.status) }}
 								</span>
 								<button class="m-upload-file-remove" @click="handleDeleteFile(file)" title="删除文件">×</button>
@@ -383,6 +384,7 @@ export default {
       activeTab: 'upload', // 'upload' 或 'files'
       knowledgeFiles: [],
       isLoadingFiles: false,
+      isPollingFiles: false,
       // 提示信息对话框相关
       notificationVisible: false,
       notificationType: 'info', // 'success', 'error', 'info'
@@ -815,6 +817,22 @@ export default {
         this.isLoadingFiles = false;
       }
     },
+    // 上传后后台仍在切分/向量化，轮询刷新文件状态直到全部处理结束
+    async pollFileStatuses() {
+      if (this.isPollingFiles) return;
+      this.isPollingFiles = true;
+      try {
+        for (let i = 0; i < 30; i++) {
+          await new Promise(resolve => setTimeout(resolve, 2000));
+          if (!this.uploadKbId) return;
+          await this.loadKnowledgeFiles();
+          const unsettled = this.knowledgeFiles.some(f => f.status === 'pending' || f.status === 'processing');
+          if (!unsettled) return;
+        }
+      } finally {
+        this.isPollingFiles = false;
+      }
+    },
     // 获取状态文本
     getStatusText(status) {
       const statusMap = {
@@ -909,12 +927,12 @@ export default {
         return;
       }
       // 检查文件类型
-      const allowedTypes = ['.txt', '.md', '.pdf', '.doc', '.docx'];
+      const allowedTypes = ['.txt', '.md', '.pdf', '.docx'];
       const fileExtension = '.' + file.name.split('.').pop().toLowerCase();
       if (allowedTypes.includes(fileExtension)) {
         this.uploadFiles.push(file);
       } else {
-        this.showNotification('error', '上传失败', `文件 ${file.name} 类型不支持，请上传 txt、md、pdf、doc 或 docx 文件`);
+        this.showNotification('error', '上传失败', `文件 ${file.name} 类型不支持，请上传 txt、md、pdf 或 docx 文件`);
       }
     },
     // 移除上传文件
@@ -956,6 +974,8 @@ export default {
           if (this.activeTab === 'files') {
             await this.loadKnowledgeFiles();
           }
+          // 后台正在切分/向量化，轮询刷新状态直到处理结束
+          this.pollFileStatuses();
           // 只有在上传成功时才关闭对话框
           this.cancelUpload();
         }

@@ -51,23 +51,29 @@ public class KnowledgeChunkService {
     /** Persists chunks produced by chunkText, embedding in batches of 10 (like batch_create_chunks). */
     public List<KnowledgeChunk> batchCreateChunks(int knowledgeBaseId, List<Map<String, Object>> chunksData,
                                                   Integer fileId) {
+        List<KnowledgeChunk> created = new ArrayList<>();
+        if (chunksData == null || chunksData.isEmpty()) {
+            return created;
+        }
         List<String> contents = new ArrayList<>();
         for (Map<String, Object> c : chunksData) {
             contents.add(String.valueOf(c.get("content")));
         }
-        List<List<Double>> embeddings = new ArrayList<>();
-        try {
-            for (int i = 0; i < contents.size(); i += BATCH_SIZE) {
-                List<String> batch = contents.subList(i, Math.min(i + BATCH_SIZE, contents.size()));
-                embeddings.addAll(embeddingService.encode(batch));
+        // Embedding is mandatory: a chunk without a vector can never be retrieved, so a failure
+        // must fail the file (and surface the reason) instead of silently storing null vectors.
+        List<List<Double>> embeddings = new ArrayList<>(contents.size());
+        for (int i = 0; i < contents.size(); i += BATCH_SIZE) {
+            List<String> batch = contents.subList(i, Math.min(i + BATCH_SIZE, contents.size()));
+            List<List<Double>> batchEmbeddings = embeddingService.encode(batch);
+            if (batchEmbeddings.size() != batch.size()) {
+                throw new IllegalStateException("Embedding API returned " + batchEmbeddings.size()
+                        + " vectors for " + batch.size() + " chunks");
             }
-        } catch (Exception e) {
-            log.warn("batch embedding failed, inserting chunks without embeddings: {}", e.getMessage());
-            for (int i = 0; i < contents.size(); i++) {
-                embeddings.add(null);
-            }
+            embeddings.addAll(batchEmbeddings);
         }
-        List<KnowledgeChunk> created = new ArrayList<>();
+        int dimension = embeddings.isEmpty() || embeddings.get(0) == null ? 0 : embeddings.get(0).size();
+        log.info("embedded {} chunks for knowledge base {} (fileId={}, dimension={})",
+                embeddings.size(), knowledgeBaseId, fileId, dimension);
         for (int i = 0; i < chunksData.size(); i++) {
             Map<String, Object> c = chunksData.get(i);
             int chunkIndex = ((Number) c.get("chunk_index")).intValue();
