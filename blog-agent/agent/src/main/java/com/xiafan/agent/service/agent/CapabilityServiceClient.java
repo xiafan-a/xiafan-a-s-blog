@@ -3,6 +3,7 @@ package com.xiafan.agent.service.agent;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xiafan.agent.common.HttpClients;
 import com.xiafan.agent.config.AppProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -34,9 +35,7 @@ public class CapabilityServiceClient {
     public CapabilityServiceClient(AppProperties props, ObjectMapper om) {
         this.props = props;
         this.om = om;
-        this.http = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(5))
-                .build();
+        this.http = HttpClients.create(Duration.ofSeconds(5));
     }
 
     public boolean isEnabled() {

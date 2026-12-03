@@ -70,9 +70,10 @@ public class ChatController {
         if (request.message() == null || request.message().isBlank()) {
             throw new BusinessException(400, "消息内容不能为空");
         }
-        if (!authorized(servletReq)) {
-            throw new BusinessException(403, "权限不足");
-        }
+        // 去除权限设置
+//        if (!authorized(servletReq)) {
+//            throw new BusinessException(403, "权限不足");
+//        }
         SseEmitter emitter = new SseEmitter(0L);
         setSseHeaders(response);
         chatService.ragStreamResponse(request.message(), request.knowledgeBaseId(),

@@ -4,7 +4,10 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xiafan.agent.common.HttpClients;
 import com.xiafan.agent.config.AppProperties;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
 
@@ -16,6 +19,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -31,6 +35,11 @@ import java.util.Map;
 @Component
 public class OpenAiClient {
 
+    private static final Logger log = LoggerFactory.getLogger(OpenAiClient.class);
+
+    /** Attempts for a request failing with a transport-level IOException (stale keep-alive socket). */
+    private static final int MAX_IO_ATTEMPTS = 3;
+
     private final AppProperties props;
     private final ObjectMapper om;
     private final HttpClient http;
@@ -38,9 +47,7 @@ public class OpenAiClient {
     public OpenAiClient(AppProperties props, ObjectMapper om) {
         this.props = props;
         this.om = om;
-        this.http = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(10))
-                .build();
+        this.http = HttpClients.create(Duration.ofSeconds(10));
     }
 
     public AppProperties props() {
@@ -113,13 +120,44 @@ public class OpenAiClient {
     /** Generic POST returning the raw response (any status). Authorization header always attached. */
     public HttpResponse<String> postAndGet(String url, Map<String, Object> body, int timeoutSeconds) {
         HttpRequest request = postJsonRequest(url, body, Duration.ofSeconds(timeoutSeconds));
+        IOException lastError = null;
+        for (int attempt = 1; attempt <= MAX_IO_ATTEMPTS; attempt++) {
+            try {
+                return http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            } catch (IOException e) {
+                // A pooled keep-alive connection may have been closed by the peer while idle;
+                // the JDK client only retries idempotent methods, so POST must be retried here.
+                lastError = e;
+                if (!isRetryable(e) || attempt == MAX_IO_ATTEMPTS) {
+                    break;
+                }
+                log.warn("LLM request to {} failed (attempt {}/{}): {}; retrying",
+                        url, attempt, MAX_IO_ATTEMPTS, e.toString());
+                if (!sleepBeforeRetry(attempt)) {
+                    break;
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new RuntimeException(e);
+            }
+        }
+        throw new RuntimeException(lastError);
+    }
+
+    private static boolean isRetryable(IOException e) {
+        // Timeouts are not caused by a stale pooled connection and retrying would only
+        // multiply the user-visible latency.
+        return !(e instanceof HttpTimeoutException);
+    }
+
+    /** Waits before a retry; returns false if the thread was interrupted. */
+    private static boolean sleepBeforeRetry(int attempt) {
         try {
-            return http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-        } catch (IOException e) {
-            throw new RuntimeException(e);
-        } catch (InterruptedException e) {
-            Thread.interrupted();
-            throw new RuntimeException(e);
+            Thread.sleep(200L * attempt);
+            return true;
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return false;
         }
     }
 
@@ -161,42 +199,59 @@ public class OpenAiClient {
 
     private Flux<JsonNode> streamSse(HttpRequest request) {
         return Flux.create(sink -> {
-            try {
-                HttpResponse<InputStream> resp = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
-                if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
-                    String text = new String(resp.body().readAllBytes(), StandardCharsets.UTF_8);
-                    sink.error(new RuntimeException("LLM API error " + resp.statusCode() + ": " + text));
+            boolean emitted = false;
+            for (int attempt = 1; attempt <= MAX_IO_ATTEMPTS; attempt++) {
+                try {
+                    HttpResponse<InputStream> resp = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+                    if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+                        String text = new String(resp.body().readAllBytes(), StandardCharsets.UTF_8);
+                        sink.error(new RuntimeException("LLM API error " + resp.statusCode() + ": " + text));
+                        return;
+                    }
+                    Charset charset = charsetFromContentType(resp.headers().firstValue("content-type").orElse(""));
+                    BufferedReader reader = new BufferedReader(new InputStreamReader(resp.body(), charset));
+                    String line;
+                    String pending = "";
+                    while ((line = reader.readLine()) != null) {
+                        String data = null;
+                        if (line.startsWith("data:")) {
+                            data = line.substring(5).trim();
+                        } else if (line.isEmpty() && !pending.isEmpty()) {
+                            data = pending;
+                            pending = "";
+                        } else if (line.startsWith("{")) {
+                            // Some servers emit raw JSON lines without the data: prefix
+                            data = line;
+                        }
+                        if (data == null || data.isEmpty()) {
+                            continue;
+                        }
+                        if ("[DONE]".equals(data)) {
+                            break;
+                        }
+                        sink.next(parseTree(data));
+                        emitted = true;
+                    }
+                    sink.complete();
+                    return;
+                } catch (IOException e) {
+                    // Retry only before anything has been emitted, otherwise downstream would
+                    // receive duplicated content.
+                    if (emitted || !isRetryable(e) || attempt == MAX_IO_ATTEMPTS) {
+                        sink.error(e);
+                        return;
+                    }
+                    log.warn("LLM stream request failed (attempt {}/{}): {}; retrying",
+                            attempt, MAX_IO_ATTEMPTS, e.toString());
+                    if (!sleepBeforeRetry(attempt)) {
+                        sink.error(e);
+                        return;
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    sink.error(e);
                     return;
                 }
-                Charset charset = charsetFromContentType(resp.headers().firstValue("content-type").orElse(""));
-                BufferedReader reader = new BufferedReader(new InputStreamReader(resp.body(), charset));
-                String line;
-                String pending = "";
-                while ((line = reader.readLine()) != null) {
-                    String data = null;
-                    if (line.startsWith("data:")) {
-                        data = line.substring(5).trim();
-                    } else if (line.isEmpty() && !pending.isEmpty()) {
-                        data = pending;
-                        pending = "";
-                    } else if (line.startsWith("{")) {
-                        // Some servers emit raw JSON lines without the data: prefix
-                        data = line;
-                    }
-                    if (data == null || data.isEmpty()) {
-                        continue;
-                    }
-                    if ("[DONE]".equals(data)) {
-                        break;
-                    }
-                    sink.next(parseTree(data));
-                }
-                sink.complete();
-            } catch (IOException e) {
-                sink.error(e);
-            } catch (InterruptedException e) {
-                Thread.interrupted();
-                sink.error(e);
             }
         });
     }
