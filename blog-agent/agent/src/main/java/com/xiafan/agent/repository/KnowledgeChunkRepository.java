@@ -77,7 +77,7 @@ public interface KnowledgeChunkRepository extends BaseMapper<KnowledgeChunk> {
             UPDATE knowledge_chunks
             SET content = COALESCE(#{content,jdbcType=VARCHAR}, content),
                 embedding = COALESCE(
-                    #{embedding,jdbcType=OTHER,typeHandler=com.xiafan.agent.repository.PostgresJsonTypeHandler},
+                    #{embedding,jdbcType=OTHER,typeHandler=com.xiafan.agent.repository.EmbeddingTypeHandler},
                     embedding),
                 chunk_metadata = COALESCE(
                     #{chunkMetadata,jdbcType=OTHER,typeHandler=com.xiafan.agent.repository.PostgresJsonTypeHandler},

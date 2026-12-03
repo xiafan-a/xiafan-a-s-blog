@@ -5,7 +5,7 @@ import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.xiafan.agent.repository.PostgresJsonTypeHandler;
+import com.xiafan.agent.repository.EmbeddingTypeHandler;
 import lombok.Data;
 import lombok.Getter;
 
@@ -33,6 +33,6 @@ public class GuessWord {
     private Integer passCount = 0;
     @TableField("created_at")
     private LocalDateTime createdAt;
-    @TableField(value = "embedding", typeHandler = PostgresJsonTypeHandler.class)
+    @TableField(value = "embedding", typeHandler = EmbeddingTypeHandler.class)
     private List<Double> embedding;
 }

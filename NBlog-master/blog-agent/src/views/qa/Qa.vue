@@ -384,7 +384,6 @@ export default {
       activeTab: 'upload', // 'upload' 或 'files'
       knowledgeFiles: [],
       isLoadingFiles: false,
-      isPollingFiles: false,
       // 提示信息对话框相关
       notificationVisible: false,
       notificationType: 'info', // 'success', 'error', 'info'
@@ -817,22 +816,6 @@ export default {
         this.isLoadingFiles = false;
       }
     },
-    // 上传后后台仍在切分/向量化，轮询刷新文件状态直到全部处理结束
-    async pollFileStatuses() {
-      if (this.isPollingFiles) return;
-      this.isPollingFiles = true;
-      try {
-        for (let i = 0; i < 30; i++) {
-          await new Promise(resolve => setTimeout(resolve, 2000));
-          if (!this.uploadKbId) return;
-          await this.loadKnowledgeFiles();
-          const unsettled = this.knowledgeFiles.some(f => f.status === 'pending' || f.status === 'processing');
-          if (!unsettled) return;
-        }
-      } finally {
-        this.isPollingFiles = false;
-      }
-    },
     // 获取状态文本
     getStatusText(status) {
       const statusMap = {
@@ -974,8 +957,6 @@ export default {
           if (this.activeTab === 'files') {
             await this.loadKnowledgeFiles();
           }
-          // 后台正在切分/向量化，轮询刷新状态直到处理结束
-          this.pollFileStatuses();
           // 只有在上传成功时才关闭对话框
           this.cancelUpload();
         }

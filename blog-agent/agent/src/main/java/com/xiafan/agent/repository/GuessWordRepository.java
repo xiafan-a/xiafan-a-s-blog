@@ -32,7 +32,7 @@ public interface GuessWordRepository extends BaseMapper<GuessWord> {
 
     @Update("""
             UPDATE guess_words
-            SET embedding = #{embedding,jdbcType=OTHER,typeHandler=com.xiafan.agent.repository.PostgresJsonTypeHandler}
+            SET embedding = #{embedding,jdbcType=OTHER,typeHandler=com.xiafan.agent.repository.EmbeddingTypeHandler}
             WHERE id = #{id}
             """)
     int updateEmbedding(@Param("id") int id, @Param("embedding") List<Double> embedding);
