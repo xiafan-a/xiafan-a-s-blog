@@ -137,9 +137,15 @@ public class ChatService {
     private List<Map<String, Object>> searchSimilar(String query, int knowledgeBaseId) {
         try {
             List<Double> vec = embeddingService.encodeSingle(query);
-            return chunkService.searchSimilarChunks(knowledgeBaseId, vec,
+            List<Map<String, Object>> contexts = chunkService.searchSimilarChunks(knowledgeBaseId, vec,
                     props.getRag().getTopK(), props.getRag().getThreshold());
+            log.info("RAG retrieved {} chunks from knowledge base {} (query dim={}, topK={}, threshold={})",
+                    contexts.size(), knowledgeBaseId, vec == null ? 0 : vec.size(),
+                    props.getRag().getTopK(), props.getRag().getThreshold());
+            return contexts;
         } catch (Exception e) {
+            // Never fail the whole answer because retrieval broke, but do not hide it either.
+            log.warn("RAG retrieval failed for knowledge base {}: {}", knowledgeBaseId, e.toString(), e);
             return List.of();
         }
     }
