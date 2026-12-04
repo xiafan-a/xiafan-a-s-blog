@@ -20,6 +20,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import reactor.core.Disposable;
 import reactor.core.scheduler.Schedulers;
 
 import java.io.IOException;
@@ -28,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Mirrors fastApiProject/api/agent.py. The ResponseMiddleware wraps every non-SSE response in
@@ -65,7 +67,14 @@ public class AgentController {
             availableTools = List.of(registry.defaultTools());
         }
         SseEmitter emitter = new SseEmitter(0L);
-        agentService.processMessage(request.message(), request.conversationHistory(), availableTools,
+        AtomicReference<Disposable> subscription = new AtomicReference<>();
+        emitter.onCompletion(() -> dispose(subscription.get()));
+        emitter.onTimeout(() -> {
+            dispose(subscription.get());
+            emitter.complete();
+        });
+        emitter.onError(err -> log.debug("agent sse emitter error: {}", err.toString()));
+        subscription.set(agentService.processMessage(request.message(), request.conversationHistory(), availableTools,
                         request.sessionId() == null ? null : String.valueOf(request.sessionId()),
                         request.maxIterations(), request.enableThought())
                 .subscribeOn(Schedulers.boundedElastic())
@@ -73,15 +82,18 @@ public class AgentController {
                         chunk -> {
                             try {
                                 emitter.send(chunk, MediaType.APPLICATION_JSON);
-                            } catch (IOException e) {
-                                log.warn("agent stream send failed (client may be gone): {}", e.getMessage());
+                            } catch (IOException | IllegalStateException e) {
+                                // Browser closed the tab/refreshed: stop the agent loop quietly.
+                                log.debug("sse client disconnected, stopping agent stream: {}", e.getMessage());
+                                dispose(subscription.get());
+                                emitter.complete();
                             }
                         },
                         err -> {
                             log.error("agent stream error", err);
                             emitter.completeWithError(err);
                         },
-                        emitter::complete);
+                        emitter::complete));
         return emitter;
     }
 
@@ -188,6 +200,12 @@ public class AgentController {
                 ? conversationSessionService.listStandaloneSessions()
                 : conversationSessionService.getSessionsByKnowledgeBase(kbId);
         return ApiResponse.ok(sessions);
+    }
+
+    private static void dispose(Disposable subscription) {
+        if (subscription != null && !subscription.isDisposed()) {
+            subscription.dispose();
+        }
     }
 
     private static Map<String, Object> toolPayload(ToolDefinition t) {

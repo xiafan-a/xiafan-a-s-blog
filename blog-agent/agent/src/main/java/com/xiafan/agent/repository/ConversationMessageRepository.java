@@ -6,6 +6,7 @@ import com.xiafan.agent.entity.ConversationMessage;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Update;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -28,6 +29,11 @@ public interface ConversationMessageRepository extends BaseMapper<ConversationMe
         message.setTokenUsage(tokenUsage != null ? tokenUsage : Map.of());
         message.setFeedback(feedback);
         message.setMessageMetadata(messageMetadata != null ? messageMetadata : Map.of());
+        // The shared database was created by fastApiProject/SQLAlchemy, so created_at/updated_at
+        // have no DB default; MyBatis only inserts non-null fields and the columns would stay NULL.
+        LocalDateTime now = LocalDateTime.now();
+        message.setCreatedAt(now);
+        message.setUpdatedAt(now);
         insert(message);
         return findById(message.getId()).orElseThrow();
     }
@@ -42,15 +48,21 @@ public interface ConversationMessageRepository extends BaseMapper<ConversationMe
         return selectList(new LambdaQueryWrapper<ConversationMessage>()
                 .eq(ConversationMessage::getKnowledgeBaseId, kbId)
                 .eq(ConversationMessage::getIsDeleted, 0)
-                .orderByDesc(ConversationMessage::getCreatedAt)
+                .orderByDesc(ConversationMessage::getId)
                 .last("LIMIT " + limit + " OFFSET " + skip));
     }
 
+    /**
+     * Session transcript in chronological order. Ordering by {@code created_at} is unreliable:
+     * rows created outside this service (or before timestamps were written) have NULL timestamps,
+     * which makes PostgreSQL return an arbitrary order — exactly the shuffled history seen in the
+     * QA page. The auto-increment id is monotonic and always present.
+     */
     default List<ConversationMessage> findBySession(int sessionId, int skip, int limit) {
         return selectList(new LambdaQueryWrapper<ConversationMessage>()
                 .eq(ConversationMessage::getSessionId, sessionId)
                 .eq(ConversationMessage::getIsDeleted, 0)
-                .orderByAsc(ConversationMessage::getCreatedAt)
+                .orderByAsc(ConversationMessage::getId)
                 .last("LIMIT " + limit + " OFFSET " + skip));
     }
 

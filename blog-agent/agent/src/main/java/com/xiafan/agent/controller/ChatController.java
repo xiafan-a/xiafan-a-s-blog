@@ -14,10 +14,13 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import reactor.core.Disposable;
+import reactor.core.publisher.Flux;
 import reactor.core.scheduler.Schedulers;
 
 import java.io.IOException;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Mirrors fastApiProject/api/chat.py (SSE chat + RAG chat) with the identification header check.
@@ -54,14 +57,7 @@ public class ChatController {
         if (!authorized(servletReq)) {
             throw new BusinessException(403, "权限不足");
         }
-        SseEmitter emitter = new SseEmitter(0L);
-        setSseHeaders(response);
-        chatService.realStreamResponse(request.conversationHistory())
-                .subscribeOn(Schedulers.boundedElastic())
-                .subscribe(chunk -> send(emitter, chunk),
-                        err -> onError(emitter, err),
-                        emitter::complete);
-        return emitter;
+        return streamResponse(response, chatService.realStreamResponse(request.conversationHistory()));
     }
 
     @PostMapping("/rag/stream")
@@ -74,15 +70,48 @@ public class ChatController {
 //        if (!authorized(servletReq)) {
 //            throw new BusinessException(403, "权限不足");
 //        }
+        return streamResponse(response, chatService.ragStreamResponse(request.message(), request.knowledgeBaseId(),
+                request.conversationHistory(), request.model(), request.temperature(), request.sessionId()));
+    }
+
+    /**
+     * Bridges the reactive chunk stream to an SSE response. When the browser closes the tab or
+     * refreshes mid-answer the socket reports a broken pipe; that is a normal disconnect, not a
+     * server error, so the upstream subscription is cancelled silently instead of surfacing an
+     * {@code AsyncRequestNotUsableException}.
+     */
+    private SseEmitter streamResponse(HttpServletResponse response, Flux<Map<String, Object>> chunks) {
         SseEmitter emitter = new SseEmitter(0L);
         setSseHeaders(response);
-        chatService.ragStreamResponse(request.message(), request.knowledgeBaseId(),
-                        request.conversationHistory(), request.model(), request.temperature(), request.sessionId())
-                .subscribeOn(Schedulers.boundedElastic())
-                .subscribe(chunk -> send(emitter, chunk),
-                        err -> onError(emitter, err),
-                        emitter::complete);
+        AtomicReference<Disposable> subscription = new AtomicReference<>();
+        emitter.onCompletion(() -> dispose(subscription.get()));
+        emitter.onTimeout(() -> {
+            dispose(subscription.get());
+            emitter.complete();
+        });
+        emitter.onError(err -> log.debug("sse emitter error: {}", err.toString()));
+        subscription.set(chunks.subscribeOn(Schedulers.boundedElastic()).subscribe(
+                chunk -> {
+                    try {
+                        emitter.send(chunk, MediaType.APPLICATION_JSON);
+                    } catch (IOException | IllegalStateException e) {
+                        log.debug("sse client disconnected, stopping stream: {}", e.getMessage());
+                        dispose(subscription.get());
+                        emitter.complete();
+                    }
+                },
+                err -> {
+                    log.error("chat stream error", err);
+                    emitter.completeWithError(err);
+                },
+                emitter::complete));
         return emitter;
+    }
+
+    private static void dispose(Disposable subscription) {
+        if (subscription != null && !subscription.isDisposed()) {
+            subscription.dispose();
+        }
     }
 
     private boolean authorized(HttpServletRequest request) {
@@ -97,19 +126,5 @@ public class ChatController {
         response.setHeader("Cache-Control", "no-cache");
         response.setHeader("Connection", "keep-alive");
         response.setHeader("X-Accel-Buffering", "no");
-    }
-
-    private static void send(SseEmitter emitter, Map<String, Object> chunk) {
-        try {
-            emitter.send(chunk, MediaType.APPLICATION_JSON);
-        } catch (IOException e) {
-            log.warn("chat stream send failed (client may be gone): {}", e.getMessage());
-            emitter.completeWithError(e);
-        }
-    }
-
-    private static void onError(SseEmitter emitter, Throwable err) {
-        log.error("chat stream error", err);
-        emitter.completeWithError(err);
     }
 }

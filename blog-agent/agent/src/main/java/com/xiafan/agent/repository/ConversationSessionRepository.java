@@ -6,6 +6,7 @@ import com.xiafan.agent.entity.ConversationSession;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Update;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -15,6 +16,10 @@ public interface ConversationSessionRepository extends BaseMapper<ConversationSe
         ConversationSession session = new ConversationSession();
         session.setKnowledgeBaseId(knowledgeBaseId);
         session.setTitle(title);
+        // No DB default for these columns in the shared (SQLAlchemy-created) database.
+        LocalDateTime now = LocalDateTime.now();
+        session.setCreatedAt(now);
+        session.setUpdatedAt(now);
         insert(session);
         return findById(session.getId()).orElseThrow();
     }
@@ -30,14 +35,15 @@ public interface ConversationSessionRepository extends BaseMapper<ConversationSe
                 .eq(ConversationSession::getKnowledgeBaseId, kbId)
                 .eq(ConversationSession::getIsDeleted, 0)
                 .orderByDesc(ConversationSession::getUpdatedAt)
-                .last("LIMIT " + limit + " OFFSET " + skip));
+                .last("NULLS LAST, id DESC LIMIT " + limit + " OFFSET " + skip));
     }
 
     default List<ConversationSession> findByKnowledgeBase(int kbId) {
         return selectList(new LambdaQueryWrapper<ConversationSession>()
                 .eq(ConversationSession::getKnowledgeBaseId, kbId)
                 .eq(ConversationSession::getIsDeleted, 0)
-                .orderByDesc(ConversationSession::getUpdatedAt));
+                .orderByDesc(ConversationSession::getUpdatedAt)
+                .last("NULLS LAST, id DESC"));
     }
 
     default List<ConversationSession> findStandalone() {
@@ -45,14 +51,16 @@ public interface ConversationSessionRepository extends BaseMapper<ConversationSe
         return selectList(new LambdaQueryWrapper<ConversationSession>()
                 .eq(ConversationSession::getKnowledgeBaseId, -1)
                 .eq(ConversationSession::getIsDeleted, 0)
-                .orderByDesc(ConversationSession::getUpdatedAt));
+                .orderByDesc(ConversationSession::getUpdatedAt)
+                .last("NULLS LAST, id DESC"));
     }
 
     default List<ConversationSession> findByNameContaining(String name) {
         return selectList(new LambdaQueryWrapper<ConversationSession>()
                 .eq(ConversationSession::getIsDeleted, 0)
                 .like(ConversationSession::getTitle, name)
-                .orderByDesc(ConversationSession::getUpdatedAt));
+                .orderByDesc(ConversationSession::getUpdatedAt)
+                .last("NULLS LAST, id DESC"));
     }
 
     @Update("""
